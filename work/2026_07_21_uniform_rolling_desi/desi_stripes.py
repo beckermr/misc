@@ -94,7 +94,7 @@ def is_in_ra_range_degrees(ra, low, high):
         return (ra >= _low) | (ra <= _high)
 
 
-def get_desi_stripes(year_ordering: str = "swapped-1"):
+def get_desi_stripes(year_ordering: str = "original"):
     # code for DESI stripes from Anand Raichoor
     names = np.array([
         "NGC-1", "NGC-2", "NGC-3", "NGC-4", "NGC-5", "NGC-6", "NGC-7", "NGC-8", "NGC-9",
@@ -107,10 +107,29 @@ def get_desi_stripes(year_ordering: str = "swapped-1"):
 
     nus = [37.3, 32.4, 29.8, 29.1, 29.3, 24.6, 23.1, 20.4, 19.3,
            33.2, 28.4, 27.6, 25.8, 25.2, 22.8, 20.9, 20.8, 19.3]
+
+    # constraints on stripe ordering from schlegel
+    # DESI Y1: NGC-7, NGC-8, SGC-6, SGC-7.
+    # Y3 or later: NGC-6 and SGC-2
+    # Y4 or later: NGC-5 and SGC-1
+
     # original years
     if year_ordering == "original":
         yrs = np.array([
+        #   1  2  3  4  5  6  7  8  9
             4, 3, 2, 2, 4, 3, 1, 1, 5,
+            4, 3, 3, 2, 2, 1, 1, 4, 5,
+        ])
+    elif year_ordering == "schlegel-1":
+        yrs = np.array([
+        #   1  2  3  4  5  6  7  8  9
+            5, 5, 4, 4, 4, 3, 1, 1, 2,
+            4, 3, 3, 3, 2, 1, 1, 2, 2,
+        ])
+    elif year_ordering == "swapped-2":
+        # swapped NGC-9 and NGC-2
+        yrs = np.array([
+            4, 5, 2, 2, 4, 3, 1, 1, 3,
             4, 3, 3, 2, 2, 1, 1, 4, 5,
         ])
     elif year_ordering == "swapped-1":
@@ -120,6 +139,16 @@ def get_desi_stripes(year_ordering: str = "swapped-1"):
         yrs = np.array([
             4, 4, 3, 3, 2, 2, 1, 1, 5,
             4, 3, 3, 2, 2, 1, 1, 4, 5,
+        ])
+    elif year_ordering == "south-to-north":
+        yrs = np.array([
+            5, 4, 4, 3, 3, 2, 2, 1, 1,
+            5, 4, 4, 3, 3, 2, 2, 1, 1,
+        ])
+    elif year_ordering == "north-to-south":
+        yrs = np.array([
+            1, 1, 2, 2, 3, 3, 4, 4, 5,
+            1, 1, 2, 2, 3, 3, 4, 4, 5
         ])
     else:
         raise RuntimeError(f"DESI year ordering `{year_ordering}` is not recognized!")
@@ -161,14 +190,58 @@ def is_in_ra_range_radians(ra, low, high):
         return (ra >= _low) | (ra <= _high)
 
 
+def measure_median_desi_stripes(
+    map_data: np.ndarray,
+    desi_data: dict[str, np.ndarray],
+) -> dict[str, float]:
+    """Measure median of input map in DESI stripes.
+
+    Parameters
+    ----------
+    map_data
+        HEALPix map to measured (in ring order).
+    desi_data
+        Dictionary describing the DESI stripe properties as returned by the function
+        `get_desi_stripes`.
+
+    Returns
+    -------
+    values
+        Dict mapping DESI stripe name (e.g., "SGC-1") to median value of map cells
+        within that stripe
+    """
+
+    values = {}
+    nside = hpg.npixel_to_nside(map_data.shape[0])
+
+    for desi_ind, name in enumerate(desi_data["names"]):
+
+        pixels = hpg.query_box(
+            nside,
+            desi_data["ramins"][desi_ind],
+            desi_data["ramaxs"][desi_ind],
+            desi_data["decmins"][desi_ind],
+            desi_data["decmaxs"][desi_ind],
+            inclusive=True,
+            nest=False,
+            lonlat=True,
+            degrees=True
+        )
+
+        data = map_data[pixels]
+        values[(str(name), int(desi_data["yrs"][desi_ind]))] = float(np.nanpercentile(data, 50.0))
+
+    return values
+
+
 def does_it_work_for_desi(
     maps: dict[str, np.ndarray],
-    desi_data: dict[str, np.ndarray] | None = None,
+    desi_data: dict[str, np.ndarray],
     ignore_sgc_1: bool = True,
     use_per_stripe_u_threshold: bool = False,
     tol: float = 0,
 ) -> (dict[str, bool], dict[str, dict[str, float]]):
-    """Return a yes or no if a given survey will meet DESI requirements.
+    """Return a yes or no if a given survey will meet DESI requirements per stripe.
 
     Parameters
     ----------
@@ -239,3 +312,25 @@ def does_it_work_for_desi(
             values[key] = {"median": value, "requirement": thresh}
 
     return what_works, values
+
+
+def measure_other_surveys(map_data):
+    import fitsio
+    import hpgeom as hpg
+
+    d = fitsio.read("footprints_min.fits", lower=True)
+
+    nside_m = hpg.npixel_to_nside(map_data.shape[0])
+    values = {}
+
+    for col, nm in [
+        ("desi_run1_core", "DESI Run 1 (core)"),
+        ("euclid_dr3", "Euclid DR3"),
+        ("roman_wide", "Roman Wide"),
+    ]:
+        ra = d["ra"][d[col] == True]
+        dec = d["dec"][d[col] == True]
+        pixels_m = hpg.angle_to_pixel(nside_m, ra, dec, lonlat=True, nest=False)
+        values[col] = float(np.nanpercentile(map_data[pixels_m], 50.0))
+
+    return values

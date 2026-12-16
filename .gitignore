@@ -125,3 +125,4 @@ venv.bak/
 .vscode/
 
 work/2026_07_21_uniform_rolling_desi/rubin_sim_repo/
+**/*.fits.gz
